@@ -29,6 +29,17 @@ MAIN_KEYBOARD = ReplyKeyboardMarkup(
     [[k] for k in CATEGORIES] + [["❓ Помощь"]], resize_keyboard=True
 )
 
+# Нижнее меню после выдачи: категории и помощь всегда под рукой
+RESULTS_KEYBOARD = ReplyKeyboardMarkup(
+    [[k] for k in CATEGORIES] + [["🔁 Искать ещё", "❓ Помощь"]], resize_keyboard=True
+)
+
+# Нижнее меню после рекламного текста
+AD_KEYBOARD = ReplyKeyboardMarkup(
+    [["🔄 Другой стиль", "🔁 Искать ещё"], ["🏠 Категории", "❓ Помощь"]],
+    resize_keyboard=True,
+)
+
 # Состояние пользователя: category → (keywords, offset, shown_ids)
 _state: dict[int, dict] = {}
 # Последняя выдача: user → [Listing] для выбора по номеру
@@ -102,10 +113,9 @@ async def _run_search(message, context, user_id: int, st: dict):
     top = ai.score_listings(found)
     _last_results[user_id] = top
     text = "\n\n".join(_fmt_listing(i + 1, l) for i, l in enumerate(top))
-    kb = ReplyKeyboardMarkup([["🔁 Искать ещё", "❓ Помощь"]], resize_keyboard=True)
     await message.reply_text(
-        f"🏆 Топ-{len(top)} по версии AI:\n\n{text}\n\nНажми номер под сообщением или введи 1–{len(top)} — сделаю рекламный текст.",
-        reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True,
+        f"🏆 Топ-{len(top)} по версии AI:\n\n{text}\n\nВыбери лот кнопкой ⬇️",
+        reply_markup=RESULTS_KEYBOARD, parse_mode="HTML", disable_web_page_preview=True,
     )
     bot = getattr(context, "bot", None)
     chat_id = getattr(message, "chat_id", None)
@@ -125,8 +135,7 @@ async def _send_ad_to(message, user_id: int, listing, style: str):
     listing._style = style
     _pending[user_id] = listing
     ad = ai.generate_ad(listing, style)
-    kb = ReplyKeyboardMarkup([["🔄 Другой стиль", "🔁 Искать ещё"], ["🏠 Категории"]], resize_keyboard=True)
-    await message.reply_text(ad, reply_markup=kb, disable_web_page_preview=True)
+    await message.reply_text(ad, reply_markup=AD_KEYBOARD, disable_web_page_preview=True)
 
 
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -189,17 +198,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _send_results(update, context, user_id, st)
         return
 
-    # Выбор объявления по номеру
-    if text.isdigit():
-        results = _last_results.get(user_id, [])
-        n = int(text)
-        if 1 <= n <= len(results):
-            await _send_ad(update, user_id, results[n - 1], "1")
-        else:
-            await update.message.reply_text(f"Введи номер от 1 до {len(results)}.")
-        return
-
-    await update.message.reply_text("Выбери категорию или введи номер объявления.", reply_markup=MAIN_KEYBOARD)
+    await update.message.reply_text("Выбери категорию в меню снизу.", reply_markup=MAIN_KEYBOARD)
 
 
 async def _send_ad(update: Update, user_id: int, listing, style: str):

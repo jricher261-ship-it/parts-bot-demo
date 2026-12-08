@@ -55,6 +55,17 @@ class FakeUpdate:
         return self._text
 
 
+class FakeCallbackQuery:
+    def __init__(self, uid, data, message=None):
+        self.from_user = SimpleNamespace(id=uid)
+        self.data = data
+        self.message = message or FakeMessage()
+        self.answered = False
+
+    async def answer(self):
+        self.answered = True
+
+
 async def test_bot_flow():
     ctx = SimpleNamespace()
     uid = 1
@@ -69,18 +80,19 @@ async def test_bot_flow():
     out2 = "\n".join(upd2.message.replies)
     ok("бот: «Искать ещё» без повторений", "Топ-" in out2)
 
-    upd3 = FakeUpdate(uid, "3")
-    await main_mod.message_handler(upd3, ctx)
-    out3 = "\n".join(upd3.message.replies)
-    ok("бот: выбор по номеру даёт рекламный текст", "💰" in out3)
+    upd3 = FakeUpdate(uid, "")
+    upd3.callback_query = FakeCallbackQuery(uid, "lot:3")
+    await main_mod.callback_handler(upd3, ctx)
+    out3 = "\n".join(upd3.callback_query.message.replies)
+    ok("бот: кнопка лота даёт рекламный текст", "💰" in out3)
 
     upd4 = FakeUpdate(uid, "🔄 Другой стиль")
     await main_mod.message_handler(upd4, ctx)
     ok("бот: перегенерация стиля", len(upd4.message.replies) == 1)
 
-    upd5 = FakeUpdate(uid, "99")
+    upd5 = FakeUpdate(uid, "любой текст")
     await main_mod.message_handler(upd5, ctx)
-    ok("бот: валидация номера", "от 1 до" in "\n".join(upd5.message.replies))
+    ok("бот: подсказка по неизвестному вводу", "категорию" in "\n".join(upd5.message.replies))
 
 
 test_ebay_demo()
