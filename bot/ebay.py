@@ -6,6 +6,7 @@
 """
 import os
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 import httpx
 
@@ -129,7 +130,8 @@ def _demo_listings(keywords: str, limit: int, offset: int) -> list[Listing]:
             title=title,
             price=float(price),
             currency="USD",
-            url="https://www.ebay.com/",
+            # ссылка открывает реальную выдачу eBay по запросу лота
+            url=f"https://www.ebay.com/sch/i.html?_nkw={quote(title)}",
             condition="Used",
             location=loc,
             raw={"demo": True},
