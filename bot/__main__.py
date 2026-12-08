@@ -3,9 +3,12 @@
 import logging
 import os
 
-from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
+from telegram import (
+    InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update,
+)
 from telegram.ext import (
-    ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters,
+    ApplicationBuilder, CallbackQueryHandler, CommandHandler, ContextTypes,
+    MessageHandler, filters,
 )
 
 from . import ai, ebay
@@ -38,7 +41,7 @@ HELP = (
     "лучшие варианты AI и пишу готовые рекламные тексты.\n\n"
     "1. Выбери категорию.\n"
     "2. Получишь 10 лучших объявлений — «🔁 Искать ещё» без повторений.\n"
-    "3. Напиши номер объявления (1–10) — составлю рекламный текст в выбранном стиле.\n"
+    "3. Нажми кнопку с номером объявления (1–10) под выдачей — составлю рекламный текст в выбранном стиле.\n"
     "4. «🔄 Другой стиль» — перепишу текст иначе, характеристики сохраню."
 )
 
@@ -64,7 +67,20 @@ def _fmt_listing(i: int, l: ebay.Listing) -> str:
     )
 
 
-async def _send_results(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int, st: dict):
+def _results_keyboard(n: int) -> InlineKeyboardMarkup:
+    """Кнопки выбора лота прямо под выдачей: 1..n и «Искать ещё»."""
+    row = [InlineKeyboardButton(str(i + 1), callback_data=f"lot:{i + 1}")
+           for i in range(min(n, 5))]
+    rows = [row]
+    if n > 5:
+        rows.append([InlineKeyboardButton(str(i + 1), callback_data=f"lot:{i + 1}")
+                     for i in range(5, n)])
+    rows.append([InlineKeyboardButton("🔁 Искать ещё", callback_data="more")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _run_search(message, context, user_id: int, st: dict):
+    """Поиск и отправка выдачи. Работает и из обычного сообщения, и из callback."""
     # Ищем с запасом, чтобы отсеять уже показанные
     found = []
     offset = st["offset"]
@@ -80,17 +96,60 @@ async def _send_results(update: Update, context: ContextTypes.DEFAULT_TYPE, user
     st["offset"] = offset
 
     if not found:
-        await update.message.reply_text("Новых объявлений не найдено. Попробуй позже или смени категорию.")
+        await message.reply_text("Новых объявлений не найдено. Попробуй позже или смени категорию.")
         return
 
     top = ai.score_listings(found)
     _last_results[user_id] = top
     text = "\n\n".join(_fmt_listing(i + 1, l) for i, l in enumerate(top))
     kb = ReplyKeyboardMarkup([["🔁 Искать ещё", "❓ Помощь"]], resize_keyboard=True)
-    await update.message.reply_text(
-        f"🏆 Топ-{len(top)} по версии AI:\n\n{text}\n\nВведи номер (1–{len(top)}) — сделаю рекламный текст.",
+    await message.reply_text(
+        f"🏆 Топ-{len(top)} по версии AI:\n\n{text}\n\nНажми номер под сообщением или введи 1–{len(top)} — сделаю рекламный текст.",
         reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True,
     )
+    bot = getattr(context, "bot", None)
+    chat_id = getattr(message, "chat_id", None)
+    if bot is not None and chat_id is not None:
+        await bot.send_message(
+            chat_id=chat_id,
+            text="⬇️ Выбери лот:",
+            reply_markup=_results_keyboard(len(top)),
+        )
+
+
+async def _send_results(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int, st: dict):
+    await _run_search(update.message, context, user_id, st)
+
+
+async def _send_ad_to(message, user_id: int, listing, style: str):
+    listing._style = style
+    _pending[user_id] = listing
+    ad = ai.generate_ad(listing, style)
+    kb = ReplyKeyboardMarkup([["🔄 Другой стиль", "🔁 Искать ещё"], ["🏠 Категории"]], resize_keyboard=True)
+    await message.reply_text(ad, reply_markup=kb, disable_web_page_preview=True)
+
+
+async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    data = query.data or ""
+
+    if data == "more":
+        st = _state.get(user_id)
+        if not st or not st.get("keywords"):
+            await query.message.reply_text("Сначала выбери категорию.", reply_markup=MAIN_KEYBOARD)
+            return
+        await _run_search(query.message, context, user_id, st)
+        return
+
+    if data.startswith("lot:"):
+        n = int(data.split(":", 1)[1])
+        results = _last_results.get(user_id, [])
+        if 1 <= n <= len(results):
+            await _send_ad_to(query.message, user_id, results[n - 1], "1")
+        else:
+            await query.message.reply_text("Список устарел — запроси выдачу заново.")
 
 
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -144,11 +203,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _send_ad(update: Update, user_id: int, listing, style: str):
-    listing._style = style
-    _pending[user_id] = listing
-    ad = ai.generate_ad(listing, style)
-    kb = ReplyKeyboardMarkup([["🔄 Другой стиль", "🔁 Искать ещё"], ["🏠 Категории"]], resize_keyboard=True)
-    await update.message.reply_text(ad, reply_markup=kb, disable_web_page_preview=True)
+    await _send_ad_to(update.message, user_id, listing, style)
 
 
 async def categories(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -160,6 +215,7 @@ def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("categories", categories))
+    app.add_handler(CallbackQueryHandler(callback_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
     app.run_polling()
 
